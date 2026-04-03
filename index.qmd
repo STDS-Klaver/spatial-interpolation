@@ -1,0 +1,345 @@
+# Solution for Spatial Interpolation / Density Estimation
+
+In this document, I solve the tasks for *Spatial Interpolation and Density Estimation* of the course *Spatiotemporal Datascience*.
+
+## Part 1: Spatial Interpolation
+#### Data
+The airquality dataset (`luftqualitaet.gpkg`) contains measurements of nitrogen dioxide NO₂ from 2015 for 97 monitoring sites in Switzerland. Nitrogen dioxide is produced when fuels and combustibles are burned, especially at high combustion temperatures, with road traffic being the main source.
+
+### Task 1: IDW
+Use the function gstat::idw to interpolate the NO₂ values using the inverse distance weighted method.
+
+Play around with `maxdist`, `nmin` /`nmax` and `idp`. Convert the resulting sf object to a raster (find out how!) and visualize the result.
+
+#### Preparation
+```{r}
+setwd("C:/Workspace/ZHAW/6_Semester/STDS/spatial-interpolation")
+
+# Load necessary libraries
+library(sf)       
+library(gstat)     
+library(terra)     
+library(ggplot2)   
+library(tidyterra)
+library(patchwork)
+
+# Load the data
+luft <- st_read('data/luftqualitaet.gpkg')
+schweiz <- st_read('data/schweiz.gpkg')
+
+# Check the structure of the data
+str(luft)
+
+```
+
+#### Analysis
+```{r}
+# Create a 2x2 km grid (cellsize = 2000 meters) across the extent of the data.
+grid <- st_make_grid(schweiz, cellsize = 2000, what = "centers") |> 
+  st_as_sf() 
+
+# Perform Inverse Distance Weighting (IDW)
+idw_result <- gstat::idw(
+  formula = value ~ 1, 
+  locations = luft, 
+  newdata = grid,
+  idp = 2.0,        # Inverse distance weighting power 
+  nmax = 15,        # Maximum number of nearest measurements to consider
+  nmin = 5,         # Minimum number of measurements to consider
+  maxdist = 50000   # Maximum distance to search
+)
+
+## Convert the resulting sf object to a raster
+# Create an empty raster template based on the grid's extent, resolution, and CRS
+raster_template <- rast(ext(grid), resolution = 2000, crs = crs(grid))
+
+# Rasterize the IDW point predictions into the template
+idw_raster <- rasterize(idw_result, raster_template, field = "var1.pred")
+```
+
+#### Visualization
+```{r}
+ggplot() +
+  # Plot the interpolated raster layer
+  geom_spatraster(data = idw_raster) +
+  # render the proper scientific units in the legend
+  scale_fill_viridis_c(
+    name = expression(NO[2]~"["*mu*g/m^3*"]"), 
+    option = "magma", 
+    na.value = "transparent"
+  ) +
+  # Overlay the Swiss boundary as a thin, empty polygon outline
+  geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.5) +
+  # Overlay the original monitoring sites for spatial context
+  geom_sf(data = luft, color = "white", size = 1.5, shape = 16) +
+  geom_sf(data = luft, color = "black", size = 1.5, shape = 1) +
+  theme_minimal() +
+  labs(
+    title = expression("Spatial Interpolation of "~NO[2]~" in Switzerland"),
+    subtitle = "Inverse Distance Weighting (IDW)",
+    x = "Longitude (CH1903+ / LV95)",
+    y = "Latitude (CH1903+ / LV95)"
+  )
+```
+
+#### Alternative Approach
+To compare different parameter combinations (`idp`, `nmax`, `nmin`, `maxdist`) for the IDW, I create a function that takes these paramaters as input, runs the whole computation returns the results. I then use the package `patchwork` to visualize a combined plot with the different results as subplots.
+
+```{r}
+# Define a function that takes the parameters and returns a plot
+compare_idw <- function(idp_val, nmin_val, nmax_val, maxdist_val) {
+  
+  #  Run IDW
+  idw_res <- suppressMessages(
+    gstat::idw(value ~ 1, locations = luft, newdata = grid,
+               idp = idp_val, nmin = nmin_val, nmax = nmax_val, maxdist = maxdist_val)
+  )
+  
+  # Rasterize
+  r_temp <- rast(ext(grid), resolution = 2000, crs = crs(grid))
+  idw_rast <- rasterize(idw_res, r_temp, field = "var1.pred")
+  
+  # Create Plot
+  p <- ggplot() +
+    geom_spatraster(data = idw_rast) +
+    # Fix the legend limits to make them comparable across the different scenarios
+    scale_fill_viridis_c(option = "magma", na.value = "transparent", limits = c(0, 60)) +
+    # Overlay the Swiss boundary as a thin, empty polygon outline
+    geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.5) +
+    geom_sf(data = luft, color = "white", size = 0.5, shape = 16) +
+    theme_void() + # Clean theme for subplots
+    labs(
+      title = sprintf("Power (idp): %s", idp_val),
+      subtitle = sprintf("nmin: %s | maxdist: %s km", nmin_val, maxdist_val/1000)
+    ) +
+    theme(
+      plot.title = element_text(size = 10, face = "bold"),
+      plot.subtitle = element_text(size = 9)
+    )
+  
+  return(p)
+}
+
+# Generate different scenarios
+p1 <- compare_idw(idp_val = 2, nmin_val = 5, nmax_val = 15, maxdist_val = 50000)
+p2 <- compare_idw(idp_val = 2, nmin_val = 1, nmax_val = 15, maxdist_val = 100000)
+p3 <- compare_idw(idp_val = 0.5, nmin_val = 1, nmax_val = 15, maxdist_val = 100000)
+p4 <- compare_idw(idp_val = 5.0, nmin_val = 1, nmax_val = 15, maxdist_val = 100000)
+
+# Combine the plots using patchwork, sharing one common legend
+combined_plot <- (p1 + p2) / (p3 + p4) + 
+  plot_layout(guides = "collect") +
+  plot_annotation(
+    title = expression("Comparing IDW Parameters for "~NO[2]~" Interpolation"),
+    theme = theme(plot.title = element_text(size = 14, face = "bold", hjust = 0.5))
+  )
+
+# Print the combined graphic
+print(combined_plot)
+```
+**Note:** For this task I decided to *not* mask the raster to the swiss boundary because such airquality values don't just change abrubtly at a countries borders and to better visualize the differences between the different parameter combinations.
+
+#### Discussion
+The comparison highlights the high sensitivity of the Inverse Distance Weighting (IDW) algorithm to its tuning parameters. The configuration with a power parameter `idp` of 2 alongside relaxed search constraints (top-right) yields the most balanced and physically realistic representation of NO₂ concentrations. It successfully interpolates across the entire spatial domain while appropriately capturing the localized nature of air pollution near emission sources. In contrast, applying a lower power parameter over-smooths the data and masks distinct urban hotspots, whereas a higher power parameter creates unnaturally sharp boundaries that fail to reflect the natural atmospheric dispersion of gases. The top left plot requiring a minimum of 5 points within a 50km radius creates white gaps (even better visible in the single, larger plot above with the same configuration), where data is to spare to make a prediction and we can see clear circle structures around the stations showing that this configuration is not optimal and far from realistic.
+
+
+### Task 2: Nearest Neighbour
+Another simple option for interpolation is the nearest neighbour approach, that we can recreate using voronoi polygons. Use the approach described in Exercise 2: Voronoi to create voronoi polygons. Turn the resulting `sfc` object to `sf` using `st_as_sf`, then use `st_join` to add the measured NO₂ values to the polygons.
+
+Visualize the result.
+
+```{r}
+# Create Voronoi polygons
+luft_multipoint <- st_union(luft)
+voronoi_geom <- st_voronoi(luft_multipoint)
+
+# Extract the individual POLYGON geometries and convert to sf
+voronoi_sf <- st_collection_extract(voronoi_geom, "POLYGON") |> 
+  st_as_sf()
+
+# Join Attributes and Clip
+voronoi_joined <- st_join(voronoi_sf, luft)
+voronoi_clipped <- st_intersection(voronoi_joined, schweiz)
+
+# Visualize the result
+ggplot() +
+  # Plot the clipped Voronoi polygons
+  geom_sf(data = voronoi_clipped, aes(fill = value), color = "white", linewidth = 0.3) +
+  scale_fill_viridis_c(
+    name = expression(NO[2]~"["*mu*g/m^3*"]"),
+    option = "magma"
+  ) +
+  geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.8) +
+  # Overlay the original monitoring sites
+  geom_sf(data = luft, color = "black", size = 1.2, shape = 16) +
+  geom_sf(data = luft, color = "white", size = 1.2, shape = 1) +
+  theme_minimal() +
+  labs(
+    title = expression("Nearest Neighbour Interpolation of "~NO[2]),
+    subtitle = "Voronoi Polygons clipped to Switzerland",
+    x = "Longitude (CH1903+ / LV95)",
+    y = "Latitude (CH1903+ / LV95)"
+  )
+```
+
+
+
+## Part 2: Density Estimation
+#### Data
+The data set `rotmilan.gpkg` originates from a larger research project of the Sempach Ornithological Institute which can be accessed via the platform movebank platform (see Scherler 2020). This is a single individual that has been fitted with a transmitter since 2017 and is travelling across the whole of Central Europe. In this exercise, we only work with the data points that were recorded in Switzerland.
+
+### Task 1: Kernel Density Estimation
+To calculate the a 2D Kernel over our data, use the function `density` from the R package `spatstat`.  
+
+- Try out different options for `sigma` and choose a reasonable parameter
+- Try different functions to choose sigma: `bw.diggle`, `bw.CvL`, `bw.scott` and `bw.ppl`. 
+
+```{r}
+# load additional library
+library(spatstat)
+
+# load data
+milan <- st_read("data/rotmilan.gpkg")
+
+## Prepare the Point Pattern Object (ppp)
+# Convert Swiss boundary to an owin object.
+swiss_window <- as.owin(schweiz)
+
+# Convert the sf points to a ppp object and assign the Swiss window to it
+milan_coords <- st_coordinates(milan)
+milan_ppp <- ppp(
+  x = milan_coords[, "X"], 
+  y = milan_coords[, "Y"], 
+  window = swiss_window
+)
+```
+
+#### Analysis
+```{r}
+## Density Estimation & Raster Conversion Function
+# Again define a function to test different bandwidth selection methods easily.
+# It will calculate the density, convert to raster, and plot the result.
+plot_kde <- function(sigma_func, func_name) {
+  
+  # Calculate 2D Kernel Density. 
+  kde_result <- density(milan_ppp, sigma = sigma_func, eps = 1000)
+  
+  # Convert spatstat 'im' object directly to a terra SpatRaster
+  kde_rast <- rast(kde_result)
+  
+  # Assign the correct Coordinate Reference System (CRS)
+  crs(kde_rast) <- crs(milan)
+  
+  # Plotting
+  p <- ggplot() +
+    geom_spatraster(data = kde_rast) +
+    scale_fill_viridis_c(
+      option = "mako", 
+      na.value = "transparent",
+      # Force clean scientific notation for consistency across different scales
+      labels = function(x) format(x, scientific = TRUE),
+      n.breaks = 4
+    ) +
+    geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.3) +
+    geom_sf(data = milan, color = "white", size = 0.1, alpha = 0.3) +
+    theme_void() +
+    labs(
+      title = func_name,
+      fill = "Density"
+    ) +
+    theme(
+      plot.title = element_text(size = 12, face = "bold", hjust = 0.5),
+      # Move legend to the bottom of the map
+      legend.position = "bottom",
+      # Make the legend bar horizontal and thinner to save space
+      legend.key.width = unit(0.8, "cm"),
+      legend.key.height = unit(0.2, "cm"),
+      legend.text = element_text(size = 7),
+      legend.title = element_text(size = 8, vjust = 0.8)
+    )
+  
+  return(p)
+}
+
+## Compare Bandwidth Selection Functions
+p_diggle <- plot_kde(bw.diggle, "bw.diggle")
+p_cvl    <- plot_kde(bw.CvL, "bw.CvL")
+p_scott  <- plot_kde(bw.scott, "bw.scott")
+p_ppl    <- plot_kde(bw.ppl, "bw.ppl")
+
+# Combine the plots using patchwork
+combined_kde <- (p_diggle + p_cvl) / (p_scott + p_ppl) +
+  plot_annotation(
+    title = "Red Kite (Rotmilan) Flight Density in Switzerland",
+    subtitle = "Comparing Bandwidth (Sigma) Selection Methods",
+    theme = theme(plot.title = element_text(size = 14, face = "bold", hjust = 0.5))
+  )
+
+# Print the comparison
+print(combined_kde)
+```
+#### Discussion
+The comparison of different bandwidth selection methods for Kernel Density Estimation (KDE) reveals significant variations in the resulting density surfaces, underscoring the critical influence of bandwidth choice on spatial analysis outcomes. The `bw.CvL` method drastically over-smooths the data, spreading the bird's presence across the entire western half of Switzerland and masking any meaningful local habitat use. In contrast, the three other methods show very similar visual patterns. They apply very narrow bandwidths, revealing that the Red Kite's movement is not diffuse, but highly localized and tightly clustered around specific core areas. The `bw.ppl` method seems to produce the most balaced result, although it is hard to notice the differences to the  `bw.diggle` and `bw.scott` methods at first glance.
+
+
+### Task 2: Voronoi
+Thiessen polygons offer an alternative for visualising differences in the density distribution of point data sets. You can create these using the function `sf::st_voronoi`.  
+
+```{r}
+## Create Voronoi Polygons
+
+# Combine all individual Red Kite points into a single MULTIPOINT geometry
+milan_multipoint <- st_union(milan)
+
+# Create an envelope (bounding box) based on the Swiss border
+swiss_envelope <- st_as_sfc(st_bbox(schweiz))
+
+# Generate the Voronoi polygons, passing the envelope argument
+voronoi_geom <- st_voronoi(milan_multipoint, envelope = swiss_envelope)
+
+# Extract the individual POLYGON geometries from the collection and convert to sf
+voronoi_sf <- st_collection_extract(voronoi_geom, "POLYGON") |> 
+  st_as_sf()
+
+## Clip to the Swiss Boundary
+voronoi_clipped <- st_intersection(voronoi_sf, schweiz)
+
+## Calculate Area for Density Visualization 
+# Calculate the area of each polygon in square kilometers. 
+# Small area = High point density.
+voronoi_clipped$area_sqkm <- as.numeric(st_area(voronoi_clipped)) / 1e6
+
+
+##Visualize the result
+ggplot() +
+  # Plot the polygons, coloring them by their area
+  geom_sf(data = voronoi_clipped, aes(fill = area_sqkm), color = "black", linewidth = 0.1) +
+  scale_fill_viridis_c(
+    name = "Polygon Area [km²] (Darker = Higher Density)", 
+    option = "magma",
+    direction = 1,
+    trans = "log10",
+    # Explicitly set clean breaks and matching text labels
+    breaks = c(0.001, 0.1, 10, 1000),
+    labels = c("0.001", "0.1", "10", "1000"),
+    guide = guide_colorbar(
+      title.position = "top",  
+      title.hjust = 0.5,       
+      barwidth = unit(8, "cm") 
+    )
+  ) +
+  # Frame the map with a thicker Swiss border
+  geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.8) +
+  theme_minimal() +
+  labs(
+    title = "Density Estimation via Thiessen (Voronoi) Polygons",
+    subtitle = "Red Kite (Rotmilan) Tracking Data in Switzerland",
+    x = "Longitude (CH1903+ / LV95)",
+    y = "Latitude (CH1903+ / LV95)"
+  ) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(size = 14, face = "bold")
+  )
+```
+
