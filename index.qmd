@@ -27,6 +27,10 @@ library(patchwork)
 luft <- st_read('data/luftqualitaet.gpkg')
 schweiz <- st_read('data/schweiz.gpkg')
 
+# number of duplicates and NAs
+sum(duplicated(luft))
+sum(is.na(luft))
+
 # Check the structure of the data
 str(luft)
 
@@ -43,10 +47,10 @@ idw_result <- gstat::idw(
   formula = value ~ 1, 
   locations = luft, 
   newdata = grid,
-  idp = 2.0,        # Inverse distance weighting power 
-  nmax = 15,        # Maximum number of nearest measurements to consider
-  nmin = 5,         # Minimum number of measurements to consider
-  maxdist = 50000   # Maximum distance to search
+  idp = 2.0,        
+  nmax = 15,        
+  nmin = 5,         
+  maxdist = 50000   
 )
 
 ## Convert the resulting sf object to a raster
@@ -83,7 +87,7 @@ ggplot() +
 ```
 
 #### Alternative Approach
-To compare different parameter combinations (`idp`, `nmax`, `nmin`, `maxdist`) for the IDW, I create a function that takes these paramaters as input, runs the whole computation returns the results. I then use the package `patchwork` to visualize a combined plot with the different results as subplots.
+To compare different parameter combinations (`idp`, `nmax`, `nmin`, `maxdist`) for the IDW, I create a function that takes these parameters as input, runs the whole computation and returns the results as a plot. I then use the package `patchwork` to visualize a combined plot of the different subplots.
 
 ```{r}
 # Define a function that takes the parameters and returns a plot
@@ -137,10 +141,10 @@ combined_plot <- (p1 + p2) / (p3 + p4) +
 # Print the combined graphic
 print(combined_plot)
 ```
-**Note:** For this task I decided to *not* mask the raster to the swiss boundary because such airquality values don't just change abrubtly at a countries borders and to better visualize the differences between the different parameter combinations.
+**Note:** For this task I decided to *not* mask the raster to the swiss boundary because such air quality values don't just change abruptly at a country's borders and to better visualize the differences between the different parameter combinations.
 
 #### Discussion
-The comparison highlights the high sensitivity of the Inverse Distance Weighting (IDW) algorithm to its tuning parameters. The configuration with a power parameter `idp` of 2 alongside relaxed search constraints (top-right) yields the most balanced and physically realistic representation of NO₂ concentrations. It successfully interpolates across the entire spatial domain while appropriately capturing the localized nature of air pollution near emission sources. In contrast, applying a lower power parameter over-smooths the data and masks distinct urban hotspots, whereas a higher power parameter creates unnaturally sharp boundaries that fail to reflect the natural atmospheric dispersion of gases. The top left plot requiring a minimum of 5 points within a 50km radius creates white gaps (even better visible in the single, larger plot above with the same configuration), where data is to spare to make a prediction and we can see clear circle structures around the stations showing that this configuration is not optimal and far from realistic.
+The comparison highlights the high sensitivity of the Inverse Distance Weighting (IDW) algorithm to its tuning parameters. The configuration with a power parameter `idp` of 2 alongside relaxed search constraints (top-right) yields the most balanced and physically realistic representation of NO₂ concentrations. It successfully interpolates across the entire spatial domain while appropriately capturing the localized nature of air pollution near emission sources. In contrast, applying a lower power parameter (bottom-left) over-smooths the data and masks distinct urban hotspots, whereas a higher power parameter (bottom-right) creates unnaturally sharp boundaries that fail to reflect the natural atmospheric dispersion of gases. The top left plot requiring a minimum of 5 points within a 50km radius creates white gaps (even better visible in the single, larger plot above with the same configuration), where data is to sparse to make a prediction and we can see clear circle structures around certain areas showing that this configuration is not optimal and most likely unrealistic.
 
 
 ### Task 2: Nearest Neighbour
@@ -153,7 +157,7 @@ Visualize the result.
 luft_multipoint <- st_union(luft)
 voronoi_geom <- st_voronoi(luft_multipoint)
 
-# Extract the individual POLYGON geometries and convert to sf
+# Extract the individual Polygon geometries and convert to sf
 voronoi_sf <- st_collection_extract(voronoi_geom, "POLYGON") |> 
   st_as_sf()
 
@@ -171,8 +175,8 @@ ggplot() +
   ) +
   geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.8) +
   # Overlay the original monitoring sites
-  geom_sf(data = luft, color = "black", size = 1.2, shape = 16) +
-  geom_sf(data = luft, color = "white", size = 1.2, shape = 1) +
+  geom_sf(data = luft, color = "white", size = 1.2, shape = 16) +
+  geom_sf(data = luft, color = "black", size = 1.2, shape = 1) +
   theme_minimal() +
   labs(
     title = expression("Nearest Neighbour Interpolation of "~NO[2]),
@@ -181,7 +185,8 @@ ggplot() +
     y = "Latitude (CH1903+ / LV95)"
   )
 ```
-
+#### Discussion
+The Voronoi (Thiessen) polygon approach for nearest neighbour interpolation provides a simple alternative visualization of spatial patterns in the NO₂ data. Although this distribution is of course not realistic, it is relatively intuitive to interpret and helps to quickly find patterns in the data. I personally find this Thiessen polygon approach nice to look at, but over all I prefer the IDW approach where data is interpolated, because it results in a much more realistic image.
 
 
 ## Part 2: Density Estimation
@@ -200,6 +205,12 @@ library(spatstat)
 
 # load data
 milan <- st_read("data/rotmilan.gpkg")
+str(milan)
+
+# number of duplicates and NAs
+sum(duplicated(milan))
+sum(is.na(milan))
+
 
 ## Prepare the Point Pattern Object (ppp)
 # Convert Swiss boundary to an owin object.
@@ -207,22 +218,19 @@ swiss_window <- as.owin(schweiz)
 
 # Convert the sf points to a ppp object and assign the Swiss window to it
 milan_coords <- st_coordinates(milan)
-milan_ppp <- ppp(
-  x = milan_coords[, "X"], 
-  y = milan_coords[, "Y"], 
-  window = swiss_window
-)
+milan_ppp <- as.ppp(milan_coords, W = swiss_window)
+print(milan_ppp)
 ```
 
 #### Analysis
 ```{r}
 ## Density Estimation & Raster Conversion Function
-# Again define a function to test different bandwidth selection methods easily.
+# I again define a function to test different bandwidth selection methods easily.
 # It will calculate the density, convert to raster, and plot the result.
 plot_kde <- function(sigma_func, func_name) {
   
   # Calculate 2D Kernel Density. 
-  kde_result <- density(milan_ppp, sigma = sigma_func, eps = 1000)
+  kde_result <- density(milan_ppp, sigma = sigma_func, eps = 2000)
   
   # Convert spatstat 'im' object directly to a terra SpatRaster
   kde_rast <- rast(kde_result)
@@ -279,7 +287,8 @@ combined_kde <- (p_diggle + p_cvl) / (p_scott + p_ppl) +
 print(combined_kde)
 ```
 #### Discussion
-The comparison of different bandwidth selection methods for Kernel Density Estimation (KDE) reveals significant variations in the resulting density surfaces, underscoring the critical influence of bandwidth choice on spatial analysis outcomes. The `bw.CvL` method drastically over-smooths the data, spreading the bird's presence across the entire western half of Switzerland and masking any meaningful local habitat use. In contrast, the three other methods show very similar visual patterns. They apply very narrow bandwidths, revealing that the Red Kite's movement is not diffuse, but highly localized and tightly clustered around specific core areas. The `bw.ppl` method seems to produce the most balaced result, although it is hard to notice the differences to the  `bw.diggle` and `bw.scott` methods at first glance.
+The comparison of different bandwidth selection methods for Kernel Density Estimation (KDE) reveals significant variations in the resulting density surfaces, confirming the influence of bandwidth choice on spatial analysis outcomes. The `bw.CvL` method drastically over-smooths the data, spreading the bird's presence across the entire western half of Switzerland and masking any meaningful local habitat use. In contrast, the three other methods show very similar visual patterns. They apply very narrow bandwidths, revealing that the movements of this individual red kite is not diffuse, but highly localized and tightly clustered around specific core areas. The `bw.scott` method seems to produce the most balanced result, although it is hard to notice the differences to the  `bw.diggle` and `bw.ppl` methods at first glance.  
+For the `eps` parameter I tested multiple different values between 1000 and 10000, but the resulting density surfaces were very similar, so I decided to stick with 2000 as a reasonable value that provides a good balance between spatial resolution and computational efficiency. Overall, changing `eps` didn't have a siginificant influence on the resulting density surfaces, it mainly affected the resolution of the raster which is most noticeable at the borders of switzerland.
 
 
 ### Task 2: Voronoi
@@ -288,16 +297,16 @@ Thiessen polygons offer an alternative for visualising differences in the densit
 ```{r}
 ## Create Voronoi Polygons
 
-# Combine all individual Red Kite points into a single MULTIPOINT geometry
+# Combine all individual Red Kite points into a single multipoint geometry
 milan_multipoint <- st_union(milan)
 
-# Create an envelope (bounding box) based on the Swiss border
+# Create a bounding box based on the Swiss border
 swiss_envelope <- st_as_sfc(st_bbox(schweiz))
 
 # Generate the Voronoi polygons, passing the envelope argument
 voronoi_geom <- st_voronoi(milan_multipoint, envelope = swiss_envelope)
 
-# Extract the individual POLYGON geometries from the collection and convert to sf
+# Extract the individual polygon geometries from the collection and convert to sf
 voronoi_sf <- st_collection_extract(voronoi_geom, "POLYGON") |> 
   st_as_sf()
 
@@ -310,7 +319,7 @@ voronoi_clipped <- st_intersection(voronoi_sf, schweiz)
 voronoi_clipped$area_sqkm <- as.numeric(st_area(voronoi_clipped)) / 1e6
 
 
-##Visualize the result
+## Visualize the result
 ggplot() +
   # Plot the polygons, coloring them by their area
   geom_sf(data = voronoi_clipped, aes(fill = area_sqkm), color = "black", linewidth = 0.1) +
@@ -319,7 +328,6 @@ ggplot() +
     option = "magma",
     direction = 1,
     trans = "log10",
-    # Explicitly set clean breaks and matching text labels
     breaks = c(0.001, 0.1, 10, 1000),
     labels = c("0.001", "0.1", "10", "1000"),
     guide = guide_colorbar(
@@ -328,7 +336,7 @@ ggplot() +
       barwidth = unit(8, "cm") 
     )
   ) +
-  # Frame the map with a thicker Swiss border
+  # Frame the map with the swiss border
   geom_sf(data = schweiz, fill = NA, color = "black", linewidth = 0.8) +
   theme_minimal() +
   labs(
@@ -342,4 +350,9 @@ ggplot() +
     plot.title = element_text(size = 14, face = "bold")
   )
 ```
+#### Discussion
+The Voronoi (Thiessen) polygon approach provides a nice alternative visualization for this type of data. The resulting map clearly shows the areas of high and low point density based on the size of the polygons. The smaller, darker polygons indicate areas where the red kite stayed more frequently, while larger, lighter polygons represent areas with fewer observations. This method effectively highlights the core areas of activity for the bird, although it may oversimplify the spatial distribution by assigning all space within a polygon to a single observation point. In contrast to KDE, which provides a smoother density surface, these Voronoi polygons create abrupt boundaries that may not reflect the true ecological use of space by the animal. However, this type of visualization still helps to interpret the general pattern of the data very easily.
 
+
+## Use of AI
+I tried to solve the tasks mostly without the help of AI, but I used Gemini to correct my solutions and improve or debugg some of my code if I was stuck or unsure. It especially helped me to create the multiplot visualizations with the library `patchwork` (which I didn't know before) and to understand how to work with libraries / functions I didn't use before (like `spatstat` and `gstat`).
